@@ -1,76 +1,93 @@
 const express = require('express');
-const sqlite3 = require('sqlite3').verbose();
 const cors = require('cors');
-const path = require('path'); // <- AGREGAMOS ESTO
+const sqlite3 = require('sqlite3').verbose();
+const path = require('path');
 
 const app = express();
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 
-app.use(cors());
+// ─── Middlewares ───────────────────────────────────────────
+app.use(cors()); // Permite peticiones desde Netlify
 app.use(express.json());
 
-// Usamos path.join para asegurarnos de que la ruta sea correcta y cree el archivo en esta misma carpeta
-const dbPath = path.join(__dirname, 'usuarios.db');
-
-// Conexión a la base de datos (se creará automáticamente si no existe)
-const db = new sqlite3.Database(dbPath, (err) => {
+// ─── Base de datos SQLite ──────────────────────────────────
+const db = new sqlite3.Database('./usuarios.db', (err) => {
     if (err) {
-        console.error('Error al conectar con SQLite:', err.message);
+        console.error('Error al abrir la base de datos:', err.message);
     } else {
-        console.log('Conexión exitosa a usuarios.db en la ruta:', dbPath);
-        
-        // Vamos a asegurarnos de que la tabla exista apenas se conecte
-        db.run(`CREATE TABLE IF NOT EXISTS usuarios (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            nombre TEXT NOT NULL,
-            password TEXT NOT NULL,
-            correo TEXT UNIQUE NOT NULL,
-            telefono TEXT,
-            direccion TEXT,
-            cp TEXT,
-            referencia TEXT
-        )`, (err) => {
-            if (err) {
-                console.error("Error al crear la tabla:", err.message);
-            } else {
-                console.log("Tabla 'usuarios' lista para usarse.");
-            }
-        });
+        console.log('Conectado a la base de datos SQLite.');
     }
 });
 
-// Endpoint para recibir los datos del registro
-app.post('/api/registro', (req, res) => {
-    const { nombre, password, correo, telefono, direccion, cp, referencia } = req.body;
+// Crear tabla si no existe
+db.run(`
+    CREATE TABLE IF NOT EXISTS usuarios (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nombre TEXT NOT NULL,
+        correo TEXT NOT NULL UNIQUE,
+        password TEXT NOT NULL,
+        telefono TEXT,
+        direccion TEXT,
+        cp TEXT,
+        referencia TEXT,
+        fecha_registro DATETIME DEFAULT CURRENT_TIMESTAMP
+    )
+`, (err) => {
+    if (err) {
+        console.error('Error al crear la tabla:', err.message);
+    } else {
+        console.log('Tabla usuarios lista.');
+    }
+});
 
-    const query = `INSERT INTO usuarios (nombre, password, correo, telefono, direccion, cp, referencia) 
-                   VALUES (?, ?, ?, ?, ?, ?, ?)`;
+// ─── RUTAS ─────────────────────────────────────────────────
 
-    db.run(query, [nombre, password, correo, telefono, direccion, cp, referencia], function(err) {
+// POST /api/usuarios → Guardar un usuario desde perfil.html
+app.post('/api/usuarios', (req, res) => {
+    const { nombre, correo, password, telefono, direccion, cp, referencia } = req.body;
+
+    if (!nombre || !correo || !password) {
+        return res.status(400).json({ error: 'Nombre, correo y contraseña son obligatorios.' });
+    }
+
+    const sql = `
+        INSERT INTO usuarios (nombre, correo, password, telefono, direccion, cp, referencia)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(correo) DO UPDATE SET
+            nombre = excluded.nombre,
+            password = excluded.password,
+            telefono = excluded.telefono,
+            direccion = excluded.direccion,
+            cp = excluded.cp,
+            referencia = excluded.referencia
+    `;
+
+    db.run(sql, [nombre, correo, password, telefono, direccion, cp, referencia], function (err) {
         if (err) {
-            console.error(err.message);
-            if (err.message.includes('UNIQUE constraint failed')) {
-                return res.status(400).json({ error: "Este correo electrónico ya está registrado." });
-            }
-            return res.status(500).json({ error: "Error interno al guardar en la base de datos." });
+            console.error('Error al guardar usuario:', err.message);
+            return res.status(500).json({ error: 'Error interno al guardar.' });
         }
-        res.status(200).json({ success: true, message: "Datos guardados correctamente", id: this.lastID });
+        res.status(200).json({ message: 'Usuario guardado correctamente.', id: this.lastID });
     });
 });
 
-// Endpoint para obtener y mostrar todos los usuarios
+// GET /api/usuarios → Obtener todos los usuarios para clientes.html
 app.get('/api/usuarios', (req, res) => {
-    const query = `SELECT id, nombre, correo, telefono, direccion, cp, referencia FROM usuarios`;
-    
-    db.all(query, [], (err, rows) => {
+    db.all('SELECT id, nombre, correo, telefono, direccion, cp, referencia FROM usuarios', [], (err, rows) => {
         if (err) {
-            console.error(err.message);
-            return res.status(500).json({ error: "Error al consultar la base de datos." });
+            console.error('Error al obtener usuarios:', err.message);
+            return res.status(500).json({ error: 'Error interno al obtener usuarios.' });
         }
         res.status(200).json(rows);
     });
 });
 
+// GET / → Ruta raíz para verificar que el servidor corre
+app.get('/', (req, res) => {
+    res.json({ status: 'ok', message: 'Ceramic National API corriendo.' });
+});
+
+// ─── Iniciar servidor ──────────────────────────────────────
 app.listen(PORT, () => {
-    console.log(`Servidor activo en http://localhost:${PORT}`);
+    console.log(`Servidor corriendo en el puerto ${PORT}`);
 });
